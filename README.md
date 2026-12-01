@@ -1,9 +1,9 @@
 # ElyTrenches wallet: how your trading wallet is held
 
-This repository holds the part of the ElyTrenches Telegram trade bot that touches money, and only that part:
-how a wallet is created, who owns it, what the bot is allowed to sign, and the trade contract. You can read it, run
-its tests and check every rule against your own wallet. The bot's other code (market data, alerts, strategies) is not
-here because it never holds or moves funds.
+This repository is the wallet layer of the ElyTrenches Telegram trading bot: how a wallet is created, who owns it,
+what the bot is allowed to sign, and the trade contract that every trade from a passkey wallet goes through. You can
+read it, run its tests and check every rule against your own wallet. The bot's other code (market data, alerts,
+strategies) is not here: it can only ask for trades, and every trade must pass the rules in this repository.
 
 ## The short version
 
