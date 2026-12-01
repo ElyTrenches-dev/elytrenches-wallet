@@ -1,0 +1,30 @@
+{
+  "type": "ACTIVITY_TYPE_CREATE_POLICIES",
+  "timestampMs": "1796000000000",
+  "organizationId": "<SUB_ORG_ID>",
+  "parameters": {
+    "policies": [
+      {
+        "policyName": "elytrenches-chain-99901-router-swaps",
+        "effect": "EFFECT_ALLOW",
+        "consensus": "approvers.any(user, user.id == '<TRADE_SIGNER_USER_ID>')",
+        "condition": "activity.type == 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2' && eth.tx.chain_id == 99901 && eth.tx.type == 'TYPE_2' && eth.tx.gas <= 1500000 && eth.tx.max_fee_per_gas <= 100000000000 && eth.tx.value <= 1000000000000000000 && ((eth.tx.to == '0xa13f7611115752deb2b13813bdde16a5073e4b45' && eth.tx.data[0..10] == '0x3593564c') || (eth.tx.to == '0x4de07902f28d00736e29aa5739dea2d4ce98aacc' && (eth.tx.data[0..10] == '0x1622dbe4' || (eth.tx.data[0..10] == '0x92cdbac5' && eth.tx.value == 0))))",
+        "notes": "Hardware enclave policy: Chain 99901 verified router/launchpad swap selectors only, capped per tx, gas and fee capped."
+      },
+      {
+        "policyName": "elytrenches-chain-99901-bounded-approvals",
+        "effect": "EFFECT_ALLOW",
+        "consensus": "approvers.any(user, user.id == '<TRADE_SIGNER_USER_ID>')",
+        "condition": "activity.type == 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2' && eth.tx.chain_id == 99901 && eth.tx.type == 'TYPE_2' && eth.tx.gas <= 1500000 && eth.tx.max_fee_per_gas <= 100000000000 && eth.tx.value == 0 && eth.tx.data[0..10] == '0x095ea7b3' && (eth.tx.data[10..74] == '000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3' || eth.tx.data[10..74] == '0000000000000000000000004de07902f28d00736e29aa5739dea2d4ce98aacc') && eth.tx.data[74..78] == '0000'",
+        "notes": "Hardware enclave policy: zero-value bounded ERC-20 approve to Permit2 / Obol only; no raw payload signing."
+      },
+      {
+        "policyName": "elytrenches-chain-99901-permit2-approvals",
+        "effect": "EFFECT_ALLOW",
+        "consensus": "approvers.any(user, user.id == '<TRADE_SIGNER_USER_ID>')",
+        "condition": "activity.type == 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2' && eth.tx.chain_id == 99901 && eth.tx.type == 'TYPE_2' && eth.tx.gas <= 1500000 && eth.tx.max_fee_per_gas <= 100000000000 && eth.tx.value == 0 && eth.tx.to == '0x000000000022d473030f116ddee9f6b43ac78ba3' && eth.tx.data[0..10] == '0x87517c45' && eth.tx.data[74..138] == '000000000000000000000000a13f7611115752deb2b13813bdde16a5073e4b45' && eth.tx.data[138..166] == '0000000000000000000000000000'",
+        "notes": "Hardware enclave policy: zero-value bounded Permit2.approve(spender = Universal Router) only."
+      }
+    ]
+  }
+}

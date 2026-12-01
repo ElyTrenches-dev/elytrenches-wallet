@@ -1,0 +1,1143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0B1413" />
+  <!-- The bot's @username, filled in by the server from TRADE_BOT_USERNAME (never hard-coded here). -->
+  <meta name="tg-bot" content="__TG_BOT_USERNAME__" />
+  <title>ElyTrenches Passkey</title>
+  <!--
+    Round 3 passkey custody page (served at /wallet/passkey by the bot's web server). Plain JS, no external
+    scripts. One page, four jobs, picked by the one-time session token in the URL FRAGMENT (#t=, round 2 review H2:
+    a fragment is never sent to a server or written to a request log; this script reads it and POSTs it):
+      setup    - create the passkey that becomes the ONLY root of a new wallet (navigator.credentials.create)
+      secure   - same, for an existing wallet whose root is still our provisioner ("Secure my wallet")
+      withdraw - sign the exact withdraw tx the server prepared and shows here (Turnkey X-Stamp-WebAuthn)
+      limit    - sign the exact setDailyLimit tx on the trade contract (same checks as withdraw)
+      export   - sign EXPORT_WALLET to an HPKE key made here; decrypt here (the ONLY export path, audit 1 Dec 2026)
+    The server builds every Turnkey body. H7 (round 2 review): this page DECODES the exact body, checks it against
+    what it shows (withdraw: to, value, chain id, gas and fee caps; export: the key made on this device), derives the
+    WebAuthn challenge from it itself (SHA-256(body) as Turnkey's stamper does,
+    https://docs.turnkey.com/api-reference/overview/stamps.md) and only then asks the passkey. rpId is pinned by the
+    server (L1); user verification required. Setup / secure (H2): after the passkey is made, the bot asks
+    "You just made a passkey… Was that you?" in your private Telegram chat; nothing is set up before that tap.
+    Browser handoff (1 Dec 2026): Telegram's in-app browser (iPhone WKWebView, Android WebView) and Telegram Mini Apps
+    cannot make or use passkeys. The page detects that (BROWSER CHECK block) and offers the SAME link, fragment
+    included, to the system browser: on iPhone the user taps ••• then Open in Safari (no custom URL scheme: security review
+    review 1 Dec 2026, any app can claim one), an intent:// URL for Chrome on Android, or Copy
+    link. The token never leaves the fragment (no query string, no log, no other host). A NotAllowedError from the
+    passkey prompt shows the same handoff, so an unsure detection is never a dead end.
+    Return to Telegram (passkey Mini App, 1 Dec 2026): after a passkey step works, the page goes ONCE to
+    https://t.me/<bot>?start=pk_<ref> (bot name from the server, ref = the session's public ref). The bot then shows
+    the "Was that you?" message again (the Yes tap stays). "Back to Telegram" shows only if this page is
+    still visible about 2 s later, or when the user comes back to it. rpId may be a parent domain of this host
+    (TRADE_BOT_PASSKEY_RP_ID): the wrong-site stop accepts this host or a subdomain of the rpId, nothing else.
+    Dry run: when the server runs the mock signer it says mockWebAuthn=true and a "test passkey" button appears that
+    fakes the browser passkey (the mock signer does not check signatures). Never shown with live Turnkey.
+  -->
+  <style>
+    :root {
+      --bg: #0B1413; --surface: #101A19; --raised: #152321; --border: #1E2D2B; --border-strong: #2B3F3B;
+      --text: #F2F3EB; --text-2: #B6C4BC; --text-3: #80948C;
+      --accent: #B7F59A; --accent-ink: #0B1413; --accent-soft: rgba(183, 245, 154, 0.08); --accent-line: rgba(183, 245, 154, 0.34);
+      --warn: #F0C772; --warn-soft: rgba(240, 199, 114, 0.07); --warn-line: rgba(240, 199, 114, 0.30);
+      --danger: #FF9C8F; --danger-soft: rgba(255, 156, 143, 0.08); --danger-line: rgba(255, 156, 143, 0.36);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); min-height: 100dvh;
+      overflow-x: hidden; -webkit-font-smoothing: antialiased; }
+    .wrap { max-width: 460px; margin: 0 auto;
+      padding: max(14px, env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); }
+    .hidden { display: none !important; }
+
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 22px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+    .brand svg { color: var(--accent); flex: none; }
+    .brand .dim { color: var(--text-3); font-weight: 500; }
+    .domain { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 10px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font: 12px/1.3 var(--mono); }
+    .domain svg { flex: none; color: var(--text-3); }
+    .domain span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.2; font-weight: 700; letter-spacing: -0.015em; }
+    .lead { margin: 0 0 18px; color: var(--text-2); font-size: 15px; }
+
+    .steps { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .steps li { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 10px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border); }
+    .steps .num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;
+      font-weight: 700; color: var(--text-3); border: 1px solid var(--border-strong); }
+    .steps b { display: block; font-size: 13px; line-height: 1.25; font-weight: 600; color: var(--text-2); }
+    .steps small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.3; color: var(--text-3); }
+    .steps li.active { border-color: var(--accent-line); }
+    .steps li.active .num { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .steps li.active b { color: var(--text); }
+    .steps li.done .num { border-color: var(--accent-line); color: var(--accent); }
+    .steps li.done b { color: var(--text-2); }
+
+    .status { display: flex; align-items: center; gap: 9px; margin: 0 0 14px; font-size: 13.5px; color: var(--text-2); }
+    .status .ind { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--text-3); }
+    .status--ready .ind, .status--ok .ind { background: var(--accent); }
+    .status--warn .ind { background: var(--warn); }
+    .status--err .ind { background: var(--danger); }
+    .status--busy .ind { width: 14px; height: 14px; background: none; border: 2px solid var(--border-strong);
+      border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .status--busy .ind { animation: none; } }
+
+    .card { margin: 0 0 14px; padding: 4px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); }
+    .row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); }
+    .row:first-child { border-top: 0; }
+    .row span:first-child { flex: none; color: var(--text-3); font-size: 13.5px; }
+    .row span:last-child { min-width: 0; text-align: right; font: 13.5px/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+
+    .panel { margin: 0 0 14px; padding: 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border-strong); }
+    .panel h2 { margin: 0 0 6px; font-size: 17px; line-height: 1.3; font-weight: 650; }
+    .panel p { margin: 0 0 4px; color: var(--text-2); font-size: 14px; }
+    .panel .hint { margin: 12px 0 0; color: var(--text-3); font-size: 13px; }
+    .panel .hint b { color: var(--text-2); font-weight: 600; }
+    .linkfield { width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-strong);
+      background: var(--bg); color: var(--text-2); font: 12px/1.4 var(--mono); }
+
+    .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 52px; margin-top: 10px;
+      padding: 14px 16px; border-radius: 12px; border: 1px solid transparent; font: 600 16px/1.2 var(--sans);
+      text-align: center; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
+      transition: transform 0.08s ease, opacity 0.15s ease; }
+    .btn:active { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); }
+    .btn-secondary { background: var(--raised); color: var(--text); border-color: var(--border-strong); }
+    .btn-ghost { min-height: 46px; background: transparent; color: var(--text-2); font-weight: 500; font-size: 15px; }
+    .btn svg { flex: none; }
+
+    .note { margin: 0 0 14px; padding: 14px 16px; border-radius: 14px; font-size: 14px; }
+    .note .note-title { font-weight: 650; font-size: 15px; margin-bottom: 4px; }
+    .note p { margin: 6px 0 0; }
+    .note-ok { background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--text); }
+    .note-ok .note-title { color: var(--accent); }
+    .note-err { background: var(--danger-soft); border: 1px solid var(--danger-line); color: #FFD9D3; }
+    .note-err .note-title { color: var(--danger); }
+    .code { margin: 10px 0 2px; font: 700 30px/1.1 var(--mono); letter-spacing: 0.14em; color: var(--text); }
+    .mono { font-family: var(--mono); font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
+
+    .secret-label { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+    .secret { user-select: all; -webkit-user-select: all; padding: 14px; border-radius: 12px; background: var(--bg);
+      border: 1px solid var(--warn-line); font: 15px/1.6 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+    .countdown { margin-top: 8px; font-size: 12.5px; color: var(--text-3); }
+
+    .trust { display: flex; gap: 11px; align-items: flex-start; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);
+      color: var(--text-2); font-size: 13px; line-height: 1.5; }
+    .trust svg { flex: none; margin-top: 1px; color: var(--accent); }
+    .trust p { margin: 0 0 4px; }
+    .trust .small { color: var(--text-3); font-size: 12px; }
+    .trust b { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <div class="brand">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="m18 5 2 2"/><path d="m15 8 2 2"/></svg>
+        <span>ElyTrenches <span class="dim">· Passkey</span></span>
+      </div>
+      <div class="domain" title="The site you are on">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span id="domain"></span>
+      </div>
+    </header>
+
+    <h1 id="title">Checking your link…</h1>
+    <p class="lead" id="lead"></p>
+
+    <ol class="steps hidden" id="steps" aria-label="Steps"></ol>
+
+    <div class="status status--busy" id="statusPill" role="status" aria-live="polite"><span class="ind" aria-hidden="true"></span><span id="statusText">Checking your link…</span></div>
+
+    <div id="details" class="card hidden"></div>
+
+    <div id="errorBox" class="note note-err hidden" role="alert"></div>
+
+    <section id="handoff" class="panel hidden" aria-labelledby="handoffTitle">
+      <h2 id="handoffTitle">Open in your phone's browser</h2>
+      <p id="handoffLead"></p>
+      <a id="openBrowserBtn" class="btn btn-primary hidden" href="#" rel="noreferrer">Open in Safari</a>
+      <button id="copyLinkBtn" type="button" class="btn btn-secondary">Copy link (private, works once)</button>
+      <input id="linkField" class="linkfield hidden" type="text" readonly aria-label="Your one-time link" />
+      <p class="hint" id="handoffHint"></p>
+      <button id="tryHereBtn" type="button" class="btn btn-ghost hidden">Try here anyway</button>
+    </section>
+
+    <div id="okBox" class="note note-ok hidden"></div>
+
+    <button id="actionBtn" type="button" class="btn btn-primary hidden"></button>
+    <button id="mockBtn" type="button" class="btn btn-secondary hidden">Use test passkey (dry run only)</button>
+
+    <section id="resultSection" class="hidden">
+      <p class="secret-label">Recovery phrase (decrypted on this device only):</p>
+      <div class="secret" id="plaintextBox"></div>
+      <button id="copyBtn" type="button" class="btn btn-secondary">Copy recovery phrase</button>
+      <button id="wipeBtn" type="button" class="btn btn-secondary">Wipe from screen now</button>
+      <div class="countdown" id="countdownMeta"></div>
+    </section>
+
+    <a id="backBtn" class="btn btn-secondary hidden" href="#" rel="noreferrer">Back to Telegram</a>
+
+    <footer class="trust">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+      <div>
+        <p>Your passkey stays on your device. ElyTrenches never sees it and can never withdraw without it.</p>
+        <p class="small">The real page is always on <b>agent.elytrenches.xyz</b>. Check your address bar. Not financial advice.</p>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const statusPill = $("statusPill"), statusText = $("statusText"), titleEl = $("title"), leadEl = $("lead"), details = $("details");
+      const actionBtn = $("actionBtn"), mockBtn = $("mockBtn"), okBox = $("okBox"), errorBox = $("errorBox");
+      const handoff = $("handoff"), handoffTitle = $("handoffTitle"), handoffLead = $("handoffLead"), handoffHint = $("handoffHint");
+      const openBrowserBtn = $("openBrowserBtn"), copyLinkBtn = $("copyLinkBtn"), linkField = $("linkField"), tryHereBtn = $("tryHereBtn");
+      const stepsEl = $("steps"), backBtn = $("backBtn"), domainEl = $("domain");
+      const resultSection = $("resultSection"), plaintextBox = $("plaintextBox"), copyBtn = $("copyBtn"), wipeBtn = $("wipeBtn"), countdownMeta = $("countdownMeta");
+
+      // The full link, fragment included, kept only in memory for the browser handoff and Copy link.
+      const fullLink = window.location.href;
+      // H2: the token is in the fragment (#t=...), never in the query string.
+      const token = new URLSearchParams(String(window.location.hash || "").replace(/^#/, "")).get("t") || "";
+      try { history.replaceState(null, "", window.location.pathname); } catch {}
+      // A new link opened in a tab already on this page only changes the fragment: load it fresh.
+      window.addEventListener("hashchange", () => window.location.reload());
+
+      // Back to Telegram: t.me/<bot>, with ?start=pk_<ref> once the session is known (the bot answers with what is next).
+      const metaBot = (document.querySelector('meta[name="tg-bot"]') || {}).content || "";
+      const BOT_RE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
+      function telegramReturnUrl(s) {
+        const bot = s && BOT_RE.test(String(s.botUsername || "")) ? s.botUsername : BOT_RE.test(metaBot) ? metaBot : "";
+        if (!bot) return "";
+        const ref = s && /^[0-9a-f]{16}$/.test(String(s.ref || "")) ? s.ref : "";
+        return `https://t.me/${bot}${ref ? `?start=pk_${ref}` : ""}`;
+      }
+      function showBack(primary) {
+        const href = telegramReturnUrl(session);
+        if (!href) return;
+        backBtn.href = href;
+        backBtn.className = primary ? "btn btn-primary" : "btn btn-secondary";
+      }
+      // After a passkey step worked: go back to the bot ONCE (no second jump, ever). "Back to Telegram" shows only if
+      // this page is still visible about 2 s later, or when the user comes back to this tab.
+      let returned = false;
+      function returnToTelegram() {
+        const href = telegramReturnUrl(session);
+        if (!href || returned) { showBack(true); return; }
+        returned = true;
+        setTimeout(() => { if (document.visibilityState === "visible") showBack(true); }, 2000);
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") showBack(true); });
+        window.location.href = href;
+      }
+      function hostMatchesRpId(host, rpId) {
+        const h = String(host).toLowerCase(), rp = String(rpId).toLowerCase();
+        return h === rp || h.endsWith(`.${rp}`);
+      }
+
+      const te = new TextEncoder();
+      const td = new TextDecoder();
+
+      // HPKE + P-256 helpers (the audited decrypt code, first written for the removed export-wallet page).
+      function toHex(u8) {
+        return [...new Uint8Array(u8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      function fromHex(hex) {
+        const clean = String(hex || "").replace(/^0x/, "").trim();
+        if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) throw new Error("Invalid hex payload");
+        const out = new Uint8Array(clean.length / 2);
+        for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+        return out;
+      }
+
+      function fromHexOrBase64(val) {
+        const s = String(val || "").trim();
+        const noPrefix = s.replace(/^0x/, "");
+        if (noPrefix.length > 0 && noPrefix.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(noPrefix)) {
+          return fromHex(noPrefix);
+        }
+        const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      function concatBytes(...parts) {
+        let len = 0;
+        for (const p of parts) len += p.length;
+        const out = new Uint8Array(len);
+        let off = 0;
+        for (const p of parts) { out.set(p, off); off += p.length; }
+        return out;
+      }
+
+      function i2osp(n, w) {
+        const out = new Uint8Array(w);
+        let v = n;
+        for (let i = w - 1; i >= 0; i--) { out[i] = v & 0xff; v >>= 8; }
+        return out;
+      }
+
+      // Decompress 33-byte SEC1 P-256 point into 65-byte uncompressed point for WebCrypto ECDH if needed.
+      function ensureUncompressedP256(bytes) {
+        if (bytes.length === 65 && bytes[0] === 0x04) return bytes;
+        if (bytes.length !== 33 || (bytes[0] !== 0x02 && bytes[0] !== 0x03)) {
+          throw new Error("Unsupported P-256 public key format");
+        }
+        const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+        const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+        const mod = (a) => ((a % P) + P) % P;
+        const powMod = (base, exp) => {
+          let r = 1n, b = mod(base), e = exp;
+          while (e > 0n) {
+            if (e & 1n) r = mod(r * b);
+            b = mod(b * b);
+            e >>= 1n;
+          }
+          return r;
+        };
+        const x = BigInt("0x" + toHex(bytes.slice(1)));
+        const y2 = mod(powMod(x, 3n) - 3n * x + B);
+        // P % 4 === 3 for NIST P-256 -> sqrt(y2) = y2^((P+1)/4) mod P
+        let y = powMod(y2, (P + 1n) / 4n);
+        const odd = (y & 1n) === 1n;
+        if ((bytes[0] === 0x03) !== odd) y = P - y;
+        const out = new Uint8Array(65);
+        out[0] = 0x04;
+        out.set(bytes.slice(1), 1);
+        out.set(fromHex(y.toString(16).padStart(64, "0")), 33);
+        return out;
+      }
+
+      async function hmacSha256(keyBytes, dataBytes) {
+        const k = await crypto.subtle.importKey(
+          "raw",
+          keyBytes.length ? keyBytes : new Uint8Array(32),
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["sign"],
+        );
+        return new Uint8Array(await crypto.subtle.sign("HMAC", k, dataBytes));
+      }
+
+      async function labeledExtract(salt, label, ikm, suiteId) {
+        const labeledIkm = concatBytes(te.encode("HPKE-v1"), suiteId, te.encode(label), ikm);
+        return hmacSha256(salt, labeledIkm);
+      }
+
+      async function labeledExpand(prk, label, info, length, suiteId) {
+        const labeledInfo = concatBytes(i2osp(length, 2), te.encode("HPKE-v1"), suiteId, te.encode(label), info);
+        let out = new Uint8Array(0);
+        let t = new Uint8Array(0);
+        let ctr = 1;
+        while (out.length < length) {
+          t = await hmacSha256(prk, concatBytes(t, labeledInfo, new Uint8Array([ctr++])));
+          out = concatBytes(out, t);
+        }
+        return out.slice(0, length);
+      }
+
+      function derToRawP256(sig) {
+        if (sig.length === 64) return sig;
+        if (sig[0] !== 0x30) throw new Error("Invalid ECDSA DER signature");
+        let off = 2;
+        if (sig[1] & 0x80) off += sig[1] & 0x7f;
+        if (sig[off] !== 0x02) throw new Error("Invalid ECDSA DER r tag");
+        const rLen = sig[off + 1];
+        const rBytes = sig.slice(off + 2, off + 2 + rLen);
+        off += 2 + rLen;
+        if (sig[off] !== 0x02) throw new Error("Invalid ECDSA DER s tag");
+        const sLen = sig[off + 1];
+        const sBytes = sig.slice(off + 2, off + 2 + sLen);
+        const out = new Uint8Array(64);
+        const pad32 = (b) => {
+          const trimmed = b.length > 32 ? b.slice(b.length - 32) : b;
+          const res = new Uint8Array(32);
+          res.set(trimmed, 32 - trimmed.length);
+          return res;
+        };
+        out.set(pad32(rBytes), 0);
+        out.set(pad32(sBytes), 32);
+        return out;
+      }
+
+      // Official Turnkey production AWS Nitro Enclave Signer Quorum Public Key (`@turnkey/crypto/src/constants.ts`)
+      const TURNKEY_PROD_SIGNER_QUORUM_PUBLIC_KEY =
+        "04cf288fe433cc4e1aa0ce1632feac4ea26bf2f5a09dcfe5a42c398e06898710330f0572882f4dbdf0f5304b8fc8703acd69adca9a4bbf7f5d00d20a5e364b2569";
+
+      // RFC 9180 HPKE Base Mode Decrypt: DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM (Turnkey export spec)
+      async function decryptTurnkeyHpkeBundle(bundleRaw, receiverKeyPair, receiverRawPubBytes, verifyOpts = {}) {
+        const outer = typeof bundleRaw === "string" ? JSON.parse(bundleRaw) : bundleRaw;
+        const requireSig = verifyOpts.requireEnclaveSignature === true;
+        const expectedOrgId = verifyOpts.organizationId || "";
+        const pinnedQuorumKey = (verifyOpts.pinnedQuorumPublicKey || TURNKEY_PROD_SIGNER_QUORUM_PUBLIC_KEY).toLowerCase();
+
+        let inner = outer;
+        if (outer && typeof outer.data === "string") {
+          const rawDataBytes = fromHexOrBase64(outer.data);
+          // B5 FIX: In live Turnkey mode (`requireEnclaveSignature: true`), REQUIRE signature & pin official quorum pubkey!
+          if (requireSig && (!outer.dataSignature || !outer.enclaveQuorumPublic)) {
+            throw new Error("Missing Turnkey enclave quorum signature or public key");
+          }
+          if (outer.dataSignature || outer.enclaveQuorumPublic) {
+            if (!outer.dataSignature || !outer.enclaveQuorumPublic) {
+              throw new Error("Incomplete Turnkey enclave signature fields");
+            }
+            const bundleQuorumHex = String(outer.enclaveQuorumPublic).replace(/^0x/, "").toLowerCase();
+            if (bundleQuorumHex !== pinnedQuorumKey) {
+              throw new Error("Untrusted enclaveQuorumPublic: does not match pinned Turnkey production quorum key");
+            }
+            const qPub = ensureUncompressedP256(fromHexOrBase64(bundleQuorumHex));
+            const sigRaw = derToRawP256(fromHexOrBase64(outer.dataSignature));
+            const verifyKey = await crypto.subtle.importKey(
+              "raw",
+              qPub,
+              { name: "ECDSA", namedCurve: "P-256" },
+              false,
+              ["verify"],
+            );
+            const okBytes = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, verifyKey, sigRaw, rawDataBytes);
+            if (!okBytes) throw new Error("Enclave quorum signature verification failed");
+          }
+          inner = JSON.parse(td.decode(rawDataBytes));
+        } else if (requireSig) {
+          throw new Error("Export bundle missing signed v1.0.0 envelope");
+        }
+        if (expectedOrgId && inner.organizationId && String(inner.organizationId) !== String(expectedOrgId)) {
+          throw new Error("Export bundle organizationId mismatch");
+        }
+        if (requireSig && expectedOrgId && !inner.organizationId) {
+          throw new Error("Export bundle missing organizationId");
+        }
+        if (!inner || !inner.encappedPublic || !inner.ciphertext) {
+          throw new Error("Export bundle missing encappedPublic or ciphertext");
+        }
+        const enc = ensureUncompressedP256(fromHexOrBase64(inner.encappedPublic));
+        const ciphertext = fromHexOrBase64(inner.ciphertext);
+
+        const senderPubKey = await crypto.subtle.importKey(
+          "raw",
+          enc,
+          { name: "ECDH", namedCurve: "P-256" },
+          false,
+          [],
+        );
+        const dh = new Uint8Array(
+          await crypto.subtle.deriveBits({ name: "ECDH", public: senderPubKey }, receiverKeyPair.privateKey, 256),
+        );
+
+        const kemSuiteId = concatBytes(te.encode("KEM"), new Uint8Array([0x00, 0x10]));
+        const hpkeSuiteId = concatBytes(te.encode("HPKE"), new Uint8Array([0x00, 0x10, 0x00, 0x01, 0x00, 0x02]));
+        const kemContext = concatBytes(enc, receiverRawPubBytes);
+
+        const eaePrk = await labeledExtract(new Uint8Array(0), "eae_prk", dh, kemSuiteId);
+        const sharedSecret = await labeledExpand(eaePrk, "shared_secret", kemContext, 32, kemSuiteId);
+
+        const pskIdHash = await labeledExtract(new Uint8Array(0), "psk_id_hash", new Uint8Array(0), hpkeSuiteId);
+        const infoHash = await labeledExtract(new Uint8Array(0), "info_hash", te.encode("turnkey_hpke"), hpkeSuiteId);
+        const ksContext = concatBytes(new Uint8Array([0x00]), pskIdHash, infoHash);
+
+        const secret = await labeledExtract(sharedSecret, "secret", new Uint8Array(0), hpkeSuiteId);
+        const aesKeyBytes = await labeledExpand(secret, "key", ksContext, 32, hpkeSuiteId);
+        const baseNonce = await labeledExpand(secret, "base_nonce", ksContext, 12, hpkeSuiteId);
+
+        const aesKey = await crypto.subtle.importKey("raw", aesKeyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+        // Turnkey AAD binds both encappedPublic and receiverPublicKey; fallback to empty AAD for standard RFC 9180 test vectors.
+        try {
+          const plainBuf = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: baseNonce, additionalData: kemContext },
+            aesKey,
+            ciphertext,
+          );
+          return td.decode(plainBuf);
+        } catch {
+          const plainBuf = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: baseNonce, additionalData: new Uint8Array(0) },
+            aesKey,
+            ciphertext,
+          );
+          return td.decode(plainBuf);
+        }
+      }
+
+
+      // ── base64url ──
+      function b64url(buf) {
+        const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+        let s = "";
+        for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]);
+        return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      }
+      function fromB64url(s) {
+        const pad = "=".repeat((4 - (s.length % 4)) % 4);
+        const bin = atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + pad);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+      const TRANSPORTS = {
+        ble: "AUTHENTICATOR_TRANSPORT_BLE", internal: "AUTHENTICATOR_TRANSPORT_INTERNAL", nfc: "AUTHENTICATOR_TRANSPORT_NFC",
+        usb: "AUTHENTICATOR_TRANSPORT_USB", hybrid: "AUTHENTICATOR_TRANSPORT_HYBRID", "smart-card": "AUTHENTICATOR_TRANSPORT_SMART_CARD",
+      };
+
+      // ── BROWSER CHECK BEGIN (pure functions; the tests run this block in Node) ──
+      /**
+       * Can this browser make or use a passkey? Telegram's in-app browser (iPhone: a WKWebView; Android: a WebView)
+       * and Telegram Mini Apps cannot, so the page hands the SAME link to the system browser.
+       *   ua:  navigator.userAgent
+       *   sig: { hasPublicKeyCredential, hasCreate, platformAuthenticator (true / false / null = unknown),
+       *          webkitHandlers (window.webkit.messageHandlers: a WKWebView app bridge, never in Safari),
+       *          telegramBridge (window.TelegramWebviewProxy / TelegramWebview), touchPoints }
+       * verdict: "blocked" = passkeys will not work here (show the handoff first);
+       *          "unsure" or "ok" = let the user try (a NotAllowedError then shows the handoff).
+       */
+      function detectPasskeyBrowser(ua, sig) {
+        const u = String(ua || "");
+        const s = sig || {};
+        const ios = /iPhone|iPad|iPod/i.test(u) || (/Macintosh/i.test(u) && Number(s.touchPoints || 0) > 1);
+        const android = !ios && /Android/i.test(u);
+        const platform = ios ? "ios" : android ? "android" : "other";
+        // Chrome, Firefox, Edge and Opera on iPhone are WKWebView apps too, but with Apple's browser rights: passkeys work.
+        const iosBrowserApp = /CriOS|FxiOS|EdgiOS|OPiOS|OPT\//.test(u);
+        const telegram = !!s.telegramBridge || /Telegram/i.test(u);
+        const iosWebView = ios && !iosBrowserApp && (!/Safari\//.test(u) || !!s.webkitHandlers);
+        const androidWebView = android && (/;\s*wv\)/.test(u) || /\bVersion\/[\d.]+ Chrome\//.test(u));
+        const inApp = telegram || iosWebView || androidWebView;
+        let verdict = "ok";
+        let reason = "";
+        if (!s.hasPublicKeyCredential || !s.hasCreate) {
+          verdict = "blocked";
+          reason = "no_webauthn";
+        } else if (inApp) {
+          verdict = "blocked";
+          reason = telegram ? "telegram" : "webview";
+        } else if (s.platformAuthenticator === false) {
+          // A computer without Touch ID / Windows Hello can still use a phone (QR code): let it try.
+          verdict = platform === "other" ? "unsure" : "blocked";
+          reason = "no_platform_authenticator";
+        } else if (s.platformAuthenticator !== true) {
+          verdict = "unsure";
+          reason = "unknown";
+        }
+        return { platform, inApp, telegram, verdict, reason };
+      }
+      /**
+       * The system-browser link for the SAME page, fragment (#t=) included. Never a query string, never another host.
+       * iPhone: none. A custom URL scheme (such as Safari's private one) can be claimed by any app and would carry the one-time token
+       * (security review, 1 Dec 2026): the user opens Safari from Telegram's ••• menu with the ordinary https link.
+       * Android: intent://…#Intent;scheme=https;package=com.android.chrome;end
+       * opens Chrome (Android's Intent.parseUri splits at the LAST '#', so the #t= fragment stays in the page URL).
+       */
+      function handoffUrl(link, platform) {
+        const m = /^(https?):\/\/([^\s]+)$/i.exec(String(link || ""));
+        if (!m) return "";
+        const scheme = m[1].toLowerCase();
+        if (platform === "android") return `intent://${m[2]}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+        return "";
+      }
+      // ── BROWSER CHECK END ──
+
+      function setStatus(kind, text) {
+        statusPill.className = `status status--${kind}`;
+        statusText.textContent = String(text);
+      }
+      function note(box, heading, text, extra) {
+        box.replaceChildren();
+        const h = document.createElement("div");
+        h.className = "note-title";
+        h.textContent = heading;
+        box.append(h);
+        if (extra && extra.code) {
+          const c = document.createElement("div");
+          c.className = "code";
+          c.textContent = String(extra.code);
+          box.append(c);
+        }
+        if (text) {
+          const p = document.createElement("p");
+          p.textContent = String(text);
+          box.append(p);
+        }
+        if (extra && extra.tx) {
+          const t = document.createElement("p");
+          t.className = "mono";
+          t.textContent = `Tx ${extra.tx}`;
+          box.append(t);
+        }
+        box.classList.remove("hidden");
+      }
+      function showError(msg, heading) {
+        note(errorBox, heading || "Not done", String(msg));
+      }
+      function showOk(heading, text, extra) {
+        errorBox.classList.add("hidden");
+        note(okBox, heading, text, extra);
+      }
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+      }
+      function rows(pairs) {
+        details.innerHTML = pairs.map(([k, v]) => `<div class="row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("");
+        details.classList.remove("hidden");
+      }
+      function setSteps(list) {
+        stepsEl.innerHTML = list
+          .map(([t, sub], i) => `<li><span class="num">${i + 1}</span><span><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></li>`)
+          .join("");
+        stepsEl.classList.remove("hidden");
+      }
+      /** n = the active step (1..3); n = 4 marks all done. */
+      function markStep(n) {
+        [...stepsEl.children].forEach((li, i) => {
+          li.classList.toggle("done", i < n - 1);
+          li.classList.toggle("active", i === n - 1);
+          const num = li.querySelector(".num");
+          if (num) num.textContent = i < n - 1 ? "✓" : String(i + 1);
+        });
+      }
+      async function api(path, body) {
+        const res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        const data = await res.json().catch(() => ({}));
+        return data;
+      }
+      const ERRORS = {
+        session_invalid_or_expired: "This link was used or has ended. Go back to Telegram and start again.",
+        nonce_changed: "Your wallet sent another transaction meanwhile. Start the withdrawal again in Telegram.",
+        signed_tx_mismatch: "The signed transaction did not match. Nothing was sent.",
+        setup_failed: "Wallet setup did not finish. We were alerted. Do not send funds.",
+        secure_failed: "Securing did not finish. Nothing changed; your wallet works as before.",
+        rate_limited: "Too many wallets made in the last hour. Try again later.",
+        wallet_not_legacy: "This wallet is already secured.",
+        network: "Could not reach ElyTrenches. Check your connection, then open the link again from Telegram.",
+      };
+      const errText = (r) => ERRORS[r && r.error] || (r && (r.reason || r.error)) || "Something went wrong.";
+
+      // ── WebAuthn (real, or the dry-run fake) ──
+      let useMock = false;
+      async function createCredential(s) {
+        if (useMock) {
+          const cd = { type: "webauthn.create", challenge: s.challenge, origin: location.origin, crossOrigin: false };
+          return {
+            rawId: crypto.getRandomValues(new Uint8Array(32)),
+            response: { clientDataJSON: te.encode(JSON.stringify(cd)), attestationObject: crypto.getRandomValues(new Uint8Array(64)), getTransports: () => ["internal"] },
+          };
+        }
+        return navigator.credentials.create({
+          publicKey: {
+            rp: { id: s.rpId || location.hostname, name: s.rpName || "ElyTrenches" },
+            user: { id: fromB64url(s.user.id), name: s.user.name, displayName: s.user.displayName },
+            challenge: fromB64url(s.challenge),
+            // Turnkey supports ES256 and RS256 (https://docs.turnkey.com/features/authentication/passkeys/options.md).
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+            authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+            attestation: "none",
+            timeout: 120000,
+          },
+        });
+      }
+      async function getAssertion(s) {
+        if (useMock) {
+          const cd = { type: "webauthn.get", challenge: s.challenge, origin: location.origin, crossOrigin: false };
+          return {
+            rawId: fromB64url(s.credentialId),
+            response: { clientDataJSON: te.encode(JSON.stringify(cd)), authenticatorData: crypto.getRandomValues(new Uint8Array(37)), signature: crypto.getRandomValues(new Uint8Array(70)) },
+          };
+        }
+        return navigator.credentials.get({
+          publicKey: {
+            challenge: fromB64url(s.challenge),
+            rpId: s.rpId || location.hostname,
+            allowCredentials: [{ type: "public-key", id: fromB64url(s.credentialId) }],
+            userVerification: "required",
+            timeout: 120000,
+          },
+        });
+      }
+      function stampOf(a) {
+        return {
+          credentialId: b64url(a.rawId),
+          authenticatorData: b64url(a.response.authenticatorData),
+          clientDataJson: b64url(a.response.clientDataJSON),
+          signature: b64url(a.response.signature),
+        };
+      }
+
+      // ── H7 VERIFY BEGIN (pure functions; the tests run this block in Node) ──
+      const EXPECTED_CHAIN_ID = 99901n;
+      const MAX_TRANSFER_GAS = 100000n;
+      const MAX_NETWORK_FEE_WEI = 10n ** 16n; // 0.01 HYPE: more than any plain transfer could need
+      function hexBytes(hex) {
+        const h = String(hex || "").replace(/^0x/, "");
+        if (h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(h)) throw new Error("bad hex");
+        const out = new Uint8Array(h.length / 2);
+        for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+        return out;
+      }
+      function bytesHex(u8) {
+        return [...u8].map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      function bytesBig(u8) {
+        if (u8.length > 0 && u8[0] === 0) throw new Error("non-canonical integer");
+        return u8.length ? BigInt("0x" + bytesHex(u8)) : 0n;
+      }
+      // RLP (Ethereum yellow paper appendix B): strings → Uint8Array, lists → Array.
+      function rlpDecode(u8) {
+        function item(pos) {
+          const b = u8[pos];
+          if (b === undefined) throw new Error("rlp truncated");
+          const lenOf = (n, at) => { let l = 0; for (let i = 0; i < n; i++) l = l * 256 + u8[at + i]; return l; };
+          if (b < 0x80) return [u8.slice(pos, pos + 1), pos + 1];
+          if (b < 0xb8) { const l = b - 0x80; return [u8.slice(pos + 1, pos + 1 + l), pos + 1 + l]; }
+          if (b < 0xc0) { const n = b - 0xb7; const l = lenOf(n, pos + 1); const st = pos + 1 + n; return [u8.slice(st, st + l), st + l]; }
+          let l, st;
+          if (b < 0xf8) { l = b - 0xc0; st = pos + 1; } else { const n = b - 0xf7; l = lenOf(n, pos + 1); st = pos + 1 + n; }
+          const end = st + l;
+          if (end > u8.length) throw new Error("rlp truncated");
+          const out = [];
+          let p = st;
+          while (p < end) { const [v, np] = item(p); out.push(v); p = np; }
+          if (p !== end) throw new Error("rlp bad list");
+          return [out, end];
+        }
+        const [v, end] = item(0);
+        if (end !== u8.length) throw new Error("rlp trailing bytes");
+        return v;
+      }
+      /** Unsigned EIP-1559 tx: 0x02 || rlp([chainId, nonce, maxPriorityFee, maxFee, gas, to, value, data, accessList]). */
+      function decodeEip1559(unsignedHex) {
+        const raw = hexBytes(unsignedHex);
+        if (raw[0] !== 0x02) throw new Error("not an EIP-1559 transaction");
+        const f = rlpDecode(raw.slice(1));
+        if (!Array.isArray(f) || f.length !== 9) throw new Error("not an unsigned EIP-1559 transaction");
+        if (f[5].length !== 20) throw new Error("bad destination");
+        if (!Array.isArray(f[8])) throw new Error("bad access list");
+        return {
+          chainId: bytesBig(f[0]), nonce: bytesBig(f[1]), maxPriorityFeePerGas: bytesBig(f[2]), maxFeePerGas: bytesBig(f[3]),
+          gas: bytesBig(f[4]), to: "0x" + bytesHex(f[5]), value: bytesBig(f[6]), data: "0x" + bytesHex(f[7]), accessListLength: f[8].length,
+        };
+      }
+      function weiToHype(wei) {
+        const w = BigInt(wei);
+        const whole = w / 10n ** 18n;
+        const frac = (w % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, "");
+        return frac ? `${whole}.${frac}` : `${whole}`;
+      }
+      /** The challenge Turnkey checks: base64url(UTF-8(lowercase hex SHA-256(body))). Computed HERE, never taken from the server. */
+      async function deriveChallenge(body) {
+        const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+        const hex = bytesHex(d);
+        return btoa(hex).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      }
+      /** Withdraw: the body must sign exactly the shown transfer (from, to, amount, chain, nonce, gas and fee caps). */
+      function checkWithdrawBody(body, display) {
+        let b;
+        try { b = JSON.parse(body); } catch { return { ok: false, reason: "body is not JSON" }; }
+        if (!b || b.type !== "ACTIVITY_TYPE_SIGN_TRANSACTION_V2") return { ok: false, reason: "not a sign-transaction request" };
+        const p = b.parameters || {};
+        if (p.type !== "TRANSACTION_TYPE_ETHEREUM") return { ok: false, reason: "not an Ethereum transaction" };
+        if (String(p.signWith || "").toLowerCase() !== String(display.from || "").toLowerCase()) return { ok: false, reason: "signs with another wallet" };
+        let tx;
+        try { tx = decodeEip1559(p.unsignedTransaction); } catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
+        if (tx.chainId !== EXPECTED_CHAIN_ID || BigInt(display.chainId) !== EXPECTED_CHAIN_ID) return { ok: false, reason: "wrong chain" };
+        if (tx.to.toLowerCase() !== String(display.to || "").toLowerCase()) return { ok: false, reason: "different destination" };
+        if (tx.value !== BigInt(display.amountWei)) return { ok: false, reason: "different amount" };
+        if (tx.data !== "0x") return { ok: false, reason: "carries contract data" };
+        if (tx.accessListLength !== 0) return { ok: false, reason: "carries an access list" };
+        if (tx.nonce !== BigInt(display.nonce)) return { ok: false, reason: "different nonce" };
+        if (tx.gas < 21000n || tx.gas > MAX_TRANSFER_GAS) return { ok: false, reason: "gas limit out of range" };
+        if (tx.maxPriorityFeePerGas > tx.maxFeePerGas) return { ok: false, reason: "tip above fee cap" };
+        const maxFee = tx.gas * tx.maxFeePerGas;
+        if (maxFee > MAX_NETWORK_FEE_WEI) return { ok: false, reason: "network fee cap too high" };
+        if (maxFee !== BigInt(display.maxNetworkFeeWei)) return { ok: false, reason: "different network fee" };
+        return { ok: true, tx, maxFeeWei: maxFee };
+      }
+      /**
+       * Daily buy limit (ElyTradeExecutor.setDailyLimit): the body must sign exactly setDailyLimit(shown limit) from the
+       * shown wallet to the shown trade contract, value 0, same chain / nonce / gas and fee caps as withdraw.
+       */
+      function checkLimitBody(body, display) {
+        let b;
+        try { b = JSON.parse(body); } catch { return { ok: false, reason: "body is not JSON" }; }
+        if (!b || b.type !== "ACTIVITY_TYPE_SIGN_TRANSACTION_V2") return { ok: false, reason: "not a sign-transaction request" };
+        const p = b.parameters || {};
+        if (p.type !== "TRANSACTION_TYPE_ETHEREUM") return { ok: false, reason: "not an Ethereum transaction" };
+        if (String(p.signWith || "").toLowerCase() !== String(display.from || "").toLowerCase()) return { ok: false, reason: "signs with another wallet" };
+        let tx;
+        try { tx = decodeEip1559(p.unsignedTransaction); } catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
+        if (tx.chainId !== EXPECTED_CHAIN_ID || BigInt(display.chainId) !== EXPECTED_CHAIN_ID) return { ok: false, reason: "wrong chain" };
+        if (tx.to.toLowerCase() !== String(display.executor || "").toLowerCase()) return { ok: false, reason: "a different contract" };
+        if (tx.value !== 0n) return { ok: false, reason: "sends HYPE" };
+        const limit = BigInt(display.limitWei);
+        if (limit < 0n || limit >= 2n ** 96n) return { ok: false, reason: "limit out of range" };
+        const expectData = "0xb20d30a9" + limit.toString(16).padStart(64, "0");
+        if (tx.data.toLowerCase() !== expectData) return { ok: false, reason: "not exactly setDailyLimit(shown limit)" };
+        if (tx.accessListLength !== 0) return { ok: false, reason: "carries an access list" };
+        if (tx.nonce !== BigInt(display.nonce)) return { ok: false, reason: "different nonce" };
+        if (tx.gas < 21000n || tx.gas > MAX_TRANSFER_GAS) return { ok: false, reason: "gas limit out of range" };
+        if (tx.maxPriorityFeePerGas > tx.maxFeePerGas) return { ok: false, reason: "tip above fee cap" };
+        const maxFee = tx.gas * tx.maxFeePerGas;
+        if (maxFee > MAX_NETWORK_FEE_WEI) return { ok: false, reason: "network fee cap too high" };
+        if (maxFee !== BigInt(display.maxNetworkFeeWei)) return { ok: false, reason: "different network fee" };
+        return { ok: true, tx, limitWei: limit, maxFeeWei: maxFee };
+      }
+      /** Export: the body must export THIS wallet to the key made on this device. */
+      function checkExportBody(body, expected) {
+        let b;
+        try { b = JSON.parse(body); } catch { return { ok: false, reason: "body is not JSON" }; }
+        if (!b || b.type !== "ACTIVITY_TYPE_EXPORT_WALLET") return { ok: false, reason: "not an export request" };
+        const p = b.parameters || {};
+        if (String(p.targetPublicKey || "").toLowerCase() !== String(expected.targetPublicKey || "").toLowerCase()) return { ok: false, reason: "export to a key not made on this device" };
+        if (String(p.walletId || "") !== String(expected.walletId || "") || String(b.organizationId || "") !== String(expected.organizationId || "")) return { ok: false, reason: "a different wallet" };
+        return { ok: true };
+      }
+      // ── H7 VERIFY END ──
+
+      let session = null;
+      let ephemeralKeyPair = null;
+      let receiverRawPub = null;
+      let decryptedSecret = "";
+      let wipeTimer = null;
+      let env = { platform: "other", inApp: false, telegram: false, verdict: "unsure", reason: "" };
+      let isRegister = false;
+      const hasPublicKeyCredential = typeof window.PublicKeyCredential !== "undefined";
+      const hasCreate = !!(navigator.credentials && typeof navigator.credentials.create === "function");
+
+      const browserName = () => (env.platform === "ios" ? "Safari" : env.platform === "android" ? "Chrome" : "Safari, Chrome or Edge");
+      // A passkey prompt that never opened (in-app browser) or was closed: show the handoff, never a dead end.
+      const isPromptBlocked = (e) => !!e && (e.name === "NotAllowedError" || e.name === "NotSupportedError");
+
+      function showHandoff(cause) {
+        const where = browserName();
+        const verb = isRegister ? "make" : "use";
+        if (cause === "prompt") {
+          handoffTitle.textContent = "No Face ID or fingerprint prompt?";
+          handoffLead.textContent = `This browser may not ${verb} passkeys (Telegram's own browser can't). Open the same link in ${where}; nothing is lost.`;
+        } else {
+          handoffTitle.textContent = `Open in ${where} to continue`;
+          handoffLead.innerHTML = env.platform === "ios"
+            ? `Telegram's own browser can't ${verb} passkeys. Tap <b>•••</b> at the top right, then <b>Open in Safari</b>. This page opens there with everything you see here.`
+            : `Telegram's own browser can't ${esc(verb)} passkeys. Your one-time link opens in ${esc(where)} with everything you see here.`;
+        }
+        const url = token ? handoffUrl(fullLink, env.platform) : "";
+        if (url) {
+          openBrowserBtn.href = url;
+          openBrowserBtn.textContent = `Open in ${where}`;
+          openBrowserBtn.classList.remove("hidden");
+          copyLinkBtn.className = "btn btn-secondary";
+          // After a closed prompt in a real browser the user most likely cancelled: "Try again" stays the main button.
+          const retryFirst = cause === "prompt" && env.verdict === "ok";
+          openBrowserBtn.classList.toggle("btn-primary", !retryFirst);
+          openBrowserBtn.classList.toggle("btn-secondary", retryFirst);
+          actionBtn.classList.toggle("btn-primary", retryFirst || cause !== "prompt");
+          actionBtn.classList.toggle("btn-secondary", !retryFirst && cause === "prompt");
+        } else {
+          openBrowserBtn.classList.add("hidden");
+          // iPhone: the ••• menu is the main path (said above); Copy link stays a private, secondary fallback.
+          copyLinkBtn.className = env.platform === "ios" ? "btn btn-secondary" : "btn btn-primary";
+        }
+        handoffHint.innerHTML =
+          env.platform === "ios"
+            ? "No ••• menu? Copy the link and paste it only into Safari. It is private, works once and ends soon: never share it."
+            : env.platform === "android"
+              ? "Or tap <b>•••</b> or <b>⋮</b> at the top, then <b>Open in browser</b>."
+              : "Or tap <b>Copy link</b> and paste it into Safari, Chrome or Edge.";
+        tryHereBtn.classList.toggle("hidden", !(cause === "detected" && hasPublicKeyCredential && hasCreate));
+        handoff.classList.remove("hidden");
+      }
+
+      async function doRegister() {
+        actionBtn.disabled = true; mockBtn.disabled = true; errorBox.classList.add("hidden");
+        try {
+          setStatus("busy", "Waiting for Face ID / fingerprint…");
+          const cred = await createCredential(session);
+          if (!cred) throw new Error("No passkey was made.");
+          const tr = (cred.response.getTransports ? cred.response.getTransports() : []) || [];
+          const registration = {
+            authenticatorName: `ElyTrenches W${(session.display && session.display.slot) || 1}`,
+            challenge: session.challenge,
+            attestation: {
+              credentialId: b64url(cred.rawId),
+              clientDataJson: b64url(cred.response.clientDataJSON),
+              attestationObject: b64url(cred.response.attestationObject),
+              transports: tr.map((t) => TRANSPORTS[t]).filter(Boolean),
+            },
+          };
+          setStatus("busy", session.purpose === "secure" ? "Saving your passkey…" : "Making your secure wallet…");
+          const r = await api("/v1/passkey/register", { token, registration });
+          if (!r.ok) throw new Error(errText(r));
+          // H2: nothing is set up yet. The bot asks "Was that you?" in your private Telegram chat.
+          // M5: no address is shown here (a wallet is only real once Turnkey confirmed it; the bot tells you).
+          actionBtn.classList.add("hidden"); mockBtn.classList.add("hidden"); handoff.classList.add("hidden");
+          markStep(2);
+          // 1 Dec 2026: no code to compare (the user just made it; the real check is the Yes tap from their own
+          // Telegram account; security review: the code is not an anti-phishing secret).
+          setStatus("ok", "Passkey made. Finishing in Telegram…");
+          showOk(
+            "✅ Done. Finishing in Telegram",
+            `Tap "Yes, that was me" in the bot. The bot tells you when your wallet is ready.`,
+          );
+          returnToTelegram();
+        } catch (e) {
+          setStatus("err", "No passkey made");
+          if (isPromptBlocked(e)) {
+            showError("Face ID / fingerprint was closed or did not open. Nothing was made.");
+            showHandoff("prompt");
+          } else {
+            showError((e && e.message) || e);
+          }
+          actionBtn.textContent = "Try again";
+          actionBtn.disabled = false; mockBtn.disabled = false;
+        }
+      }
+
+      async function doSign() {
+        actionBtn.disabled = true; mockBtn.disabled = true; errorBox.classList.add("hidden");
+        try {
+          let s = session;
+          markStep(2);
+          if (s.purpose === "export") {
+            setStatus("busy", "Making a one-time key on this device…");
+            ephemeralKeyPair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+            receiverRawPub = new Uint8Array(await crypto.subtle.exportKey("raw", ephemeralKeyPair.publicKey));
+            s = await api("/v1/passkey/session", { token, targetPublicKey: toHex(receiverRawPub) });
+            if (!s.ok) throw new Error(errText(s));
+          } else {
+            // Fresh body (fresh Turnkey timestamp) right before signing.
+            setStatus("busy", "Checking the request…");
+            s = await api("/v1/passkey/session", { token });
+            if (!s.ok) throw new Error(errText(s));
+          }
+          // H7: decode and check the exact body, then derive the challenge here (never the server's).
+          if (typeof s.body !== "string" || !s.body) throw new Error("The request to sign is missing. Nothing was signed.");
+          if (s.purpose === "withdraw") {
+            const v = checkWithdrawBody(s.body, s.display || {});
+            if (!v.ok) throw new Error(`Refused: the request does not match what you approved (${v.reason}). Nothing was signed.`);
+            rows([["Amount", `${weiToHype(v.tx.value)} HYPE`], ["To", v.tx.to], ["Network fee (max)", `${weiToHype(v.maxFeeWei)} HYPE`], ["From", s.display.from], ["Chain", String(v.tx.chainId)]]);
+          } else if (s.purpose === "limit") {
+            const v = checkLimitBody(s.body, s.display || {});
+            if (!v.ok) throw new Error(`Refused: the request does not match what you approved (${v.reason}). Nothing was signed.`);
+            rows([["New daily buy limit", `${weiToHype(v.limitWei)} HYPE`], ["Trade contract", v.tx.to], ["Network fee (max)", `${weiToHype(v.maxFeeWei)} HYPE`], ["Wallet", s.display.from], ["Chain", String(v.tx.chainId)]]);
+          } else {
+            const v = checkExportBody(s.body, { targetPublicKey: toHex(receiverRawPub), walletId: s.walletId, organizationId: s.organizationId });
+            if (!v.ok) throw new Error(`Refused: ${v.reason}. Nothing was exported.`);
+          }
+          s = { ...s, challenge: await deriveChallenge(s.body) };
+          setStatus("busy", "Waiting for Face ID / fingerprint…");
+          const a = await getAssertion(s);
+          if (!a) throw new Error("No passkey answer.");
+          setStatus("busy", s.purpose === "export" ? "Exporting…" : "Sending…");
+          const r = await api("/v1/passkey/submit", { token, stamp: stampOf(a) });
+          if (!r.ok) throw new Error(errText(r));
+          actionBtn.classList.add("hidden"); mockBtn.classList.add("hidden"); handoff.classList.add("hidden");
+          if (s.purpose === "limit" || s.purpose === "withdraw") {
+            const what = s.purpose === "limit" ? "Daily limit change" : "Withdrawal";
+            const dry = r.dryRun ? "[DRY-RUN] " : "";
+            markStep(4);
+            setStatus(r.pending ? "busy" : "ok", r.pending ? "Pending: we keep checking" : "Sent");
+            showOk(
+              `${dry}${what} ${r.pending ? "is pending" : "sent"}`,
+              r.pending ? "We keep checking and the bot tells you when it lands. You can go back to Telegram now." : "The bot shows it in Telegram. You can go back now.",
+              { tx: r.txHash },
+            );
+            returnToTelegram();
+            return;
+          }
+          setStatus("busy", "Decrypting on this device…");
+          decryptedSecret = await decryptTurnkeyHpkeBundle(r.exportBundle, ephemeralKeyPair, receiverRawPub, {
+            requireEnclaveSignature: r.enclaveMode === "turnkey",
+            organizationId: r.organizationId || "",
+          });
+          ephemeralKeyPair = null;
+          plaintextBox.textContent = decryptedSecret;
+          resultSection.classList.remove("hidden");
+          markStep(3);
+          setStatus("warn", "Decrypted. Wipes from screen in 60 s");
+          let remaining = 60;
+          countdownMeta.textContent = `Wiping from screen in ${remaining}s…`;
+          wipeTimer = setInterval(() => {
+            remaining -= 1;
+            if (remaining <= 0) wipe();
+            else countdownMeta.textContent = `Wiping from screen in ${remaining}s…`;
+          }, 1000);
+        } catch (e) {
+          ephemeralKeyPair = null;
+          markStep(1);
+          setStatus("err", "Nothing signed");
+          if (isPromptBlocked(e)) {
+            showError("Face ID / fingerprint was closed or did not open. Nothing was signed.");
+            showHandoff("prompt");
+          } else {
+            showError((e && e.message) || e);
+          }
+          actionBtn.disabled = false; mockBtn.disabled = false;
+        }
+      }
+
+      function wipe() {
+        decryptedSecret = "";
+        plaintextBox.textContent = "[Wiped]";
+        resultSection.classList.add("hidden");
+        if (wipeTimer) clearInterval(wipeTimer);
+        markStep(4);
+        setStatus("ok", "Wiped from screen");
+        showOk("Export done", "The phrase is wiped from this screen. Keep your copy offline and never share it.");
+        // Export: no automatic jump (the user needed this screen); the button only.
+        showBack(true);
+      }
+
+      copyBtn.addEventListener("click", async () => {
+        if (!decryptedSecret) return;
+        await navigator.clipboard.writeText(decryptedSecret);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy recovery phrase"; }, 2000);
+      });
+      wipeBtn.addEventListener("click", wipe);
+      copyLinkBtn.addEventListener("click", async () => {
+        let ok = false;
+        try { await navigator.clipboard.writeText(fullLink); ok = true; } catch {}
+        if (!ok) {
+          // No clipboard in some in-app browsers: show the link (this device only) selected, ready to copy by hand.
+          linkField.value = fullLink;
+          linkField.classList.remove("hidden");
+          linkField.focus();
+          linkField.select();
+          try { ok = document.execCommand("copy"); } catch {}
+        }
+        copyLinkBtn.textContent = ok ? `Link copied. Paste it in ${browserName()}` : "Copy the link above";
+      });
+      openBrowserBtn.addEventListener("click", () => {
+        // Some in-app browsers ignore the Safari / Chrome link: say what to do instead.
+        setTimeout(() => {
+          if (document.visibilityState === "visible") handoffHint.innerHTML = `Nothing opened? Tap <b>Copy link</b> and paste it in ${esc(browserName())}, or tap <b>•••</b> at the top, then <b>Open in ${env.platform === "ios" ? "Safari" : "browser"}</b>.`;
+        }, 1500);
+      });
+      tryHereBtn.addEventListener("click", () => {
+        tryHereBtn.classList.add("hidden");
+        actionBtn.classList.remove("hidden");
+        actionBtn.focus();
+      });
+
+      function stopWith(title, status, msg) {
+        titleEl.textContent = title;
+        leadEl.textContent = "";
+        setStatus("err", status);
+        showError(msg);
+        showBack(false);
+      }
+
+      async function platformAuthenticator() {
+        if (!hasPublicKeyCredential || typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== "function") return null;
+        try {
+          return await Promise.race([
+            window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+            new Promise((res) => setTimeout(() => res(null), 1500)),
+          ]);
+        } catch {
+          return null;
+        }
+      }
+
+      async function init() {
+        domainEl.textContent = location.host;
+        if (!token) {
+          stopWith("Link missing", "No link", "Open this page from the button in ElyTrenches Bot on Telegram.");
+          return;
+        }
+        session = await api("/v1/passkey/session", { token }).catch(() => ({ ok: false, error: "network" }));
+        if (!session.ok) {
+          stopWith("Link not valid", "No session", errText(session));
+          return;
+        }
+        if (session.rpId && !hostMatchesRpId(location.hostname, session.rpId)) {
+          titleEl.textContent = "Wrong site";
+          leadEl.textContent = "";
+          setStatus("err", "Stopped");
+          showError("This page is not on the ElyTrenches site. Do not continue.");
+          return;
+        }
+        const p = session.purpose;
+        const d = session.display || {};
+        const dry = session.dryRun ? "[DRY-RUN] " : "";
+        isRegister = p === "setup" || p === "secure";
+        const signSteps = (check, last) => [[check, ""], ["Confirm", "Face ID / fingerprint"], [last || "Done", ""]];
+        if (p === "setup") {
+          titleEl.textContent = "Create your secure wallet";
+          leadEl.textContent = "Make a passkey on this phone. It becomes the only owner of your wallet. Trading never asks for it; withdraw and export do.";
+          setSteps([["Create passkey", "Face ID / fingerprint"], ["Tap Yes", "in Telegram"], ["Done", ""]]);
+          actionBtn.textContent = "Create passkey";
+          actionBtn.onclick = doRegister;
+        } else if (p === "secure") {
+          titleEl.textContent = `Secure W${d.slot}`;
+          leadEl.textContent = "Make a passkey on this phone. After this it is the only owner of this wallet: withdraw and export ask for it, trading never does.";
+          setSteps([["Create passkey", "Face ID / fingerprint"], ["Tap Yes", "in Telegram"], ["Done", ""]]);
+          rows([["Wallet", `W${d.slot}`], ["Address", d.address || ""]]);
+          actionBtn.textContent = "Create passkey and secure";
+          actionBtn.onclick = doRegister;
+        } else if (p === "withdraw") {
+          titleEl.textContent = `${dry}Confirm withdrawal`;
+          leadEl.textContent = "Check every line. Your passkey signs exactly this transaction; we send only this one.";
+          setSteps(signSteps("Check details"));
+          // H7: the rows are re-drawn from the decoded request right before signing.
+          rows([["Amount", `${d.amountHype} HYPE`], ["To", d.to], ["Network fee (max)", `${d.maxNetworkFeeHype} HYPE`], ["From", d.from], ["Chain", String(d.chainId)]]);
+          actionBtn.textContent = "Confirm with passkey";
+          actionBtn.onclick = doSign;
+        } else if (p === "limit") {
+          titleEl.textContent = `${dry}Confirm daily limit`;
+          leadEl.textContent = "Your passkey signs exactly this change on the trade contract. Trading never asks for your passkey; only you can change this limit.";
+          setSteps(signSteps("Check the limit"));
+          rows([["New daily buy limit", `${d.limitHype} HYPE`], ["Trade contract", d.executor], ["Network fee (max)", `${d.maxNetworkFeeHype} HYPE`], ["Wallet", d.from], ["Chain", String(d.chainId)]]);
+          actionBtn.textContent = "Confirm with passkey";
+          actionBtn.onclick = doSign;
+        } else if (p === "export") {
+          titleEl.textContent = "Confirm export";
+          leadEl.textContent = "Your passkey approves the export of your recovery phrase. It is encrypted to a key made on this device and decrypted only here. Keep your screen private.";
+          setSteps(signSteps("Check wallet", "Save phrase"));
+          rows([["Wallet", `W${d.slot}`], ["Address", d.address || ""]]);
+          actionBtn.textContent = "Export with passkey";
+          actionBtn.onclick = doSign;
+        } else {
+          stopWith("Unknown link", "Stopped", "Open this page from the button in ElyTrenches Bot on Telegram.");
+          return;
+        }
+        markStep(1);
+        // Where are we? Telegram's in-app browser cannot make or use passkeys: hand the same link to Safari / Chrome.
+        env = detectPasskeyBrowser(navigator.userAgent || "", {
+          hasPublicKeyCredential,
+          hasCreate,
+          platformAuthenticator: await platformAuthenticator(),
+          webkitHandlers: !!(window.webkit && window.webkit.messageHandlers),
+          telegramBridge: typeof window.TelegramWebviewProxy !== "undefined" || typeof window.TelegramWebview !== "undefined",
+          touchPoints: navigator.maxTouchPoints || 0,
+        });
+        const ends = new Date(session.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        if (env.verdict === "blocked") {
+          setStatus("warn", `Open in ${browserName()} · link ends ${ends}`);
+          showHandoff("detected");
+        } else {
+          setStatus("ready", `Ready · link ends ${ends}`);
+          actionBtn.classList.remove("hidden");
+        }
+        if (session.mockWebAuthn) {
+          mockBtn.classList.remove("hidden");
+          mockBtn.onclick = () => { useMock = true; (p === "setup" || p === "secure" ? doRegister : doSign)(); };
+        }
+      }
+      init();
+    })();
+  </script>
+</body>
+</html>

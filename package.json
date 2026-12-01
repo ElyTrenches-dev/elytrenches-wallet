@@ -1,0 +1,22 @@
+{
+  "name": "elytrenches-wallet",
+  "private": true,
+  "description": "How ElyTrenches Telegram trade bot wallets are held: passkey-owned Turnkey sub-organizations, a trade-only signer, and the ElyTradeExecutor contract.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ElyTrenches-dev/elytrenches-wallet"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "policies": "node scripts/print-policies.ts"
+  },
+  "dependencies": {
+    "undici": "^7.10.0",
+    "viem": "^2.57.16"
+  }
+}

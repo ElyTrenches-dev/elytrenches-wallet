@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0B1413" />
+  <title>ElyTrenches Passkey</title>
+  <!--
+    Passkey Mini App (1 Dec 2026, served at /wallet/app by the bot's web server; opened by a Telegram web_app
+    button). Why: a bot URL button opens Telegram's in-app browser, which cannot make or use passkeys; a Mini App can
+    hand a link to the phone's own browser (Telegram's web_app_open_link), but only after a user tap.
+    Flow: on load this page sends Telegram's signed initData (from the #tgWebAppData fragment) and the intent id (?i=,
+    grants nothing alone) to POST /v1/passkey/app. The server checks the HMAC with the bot token, the age (5 min) and
+    that the intent is this user's, then returns a fresh one-time passkey page link (#t=). One tap on "Continue with
+    Face ID": web_app_open_link (the browser opens the passkey page), then web_app_close (nothing stays open).
+    No external script: the few Telegram calls are posted inline exactly as telegram-web-app.js posts them
+    (TelegramWebviewProxy.postEvent on phones, window.external.notify on Windows, postMessage to web.telegram.org in
+    Telegram Web). The link with the token is never shown, logged or stored by this page.
+  -->
+  <style>
+    :root {
+      --bg: #0B1413; --surface: #101A19; --raised: #152321; --border: #1E2D2B; --border-strong: #2B3F3B;
+      --text: #F2F3EB; --text-2: #B6C4BC; --text-3: #80948C;
+      --accent: #B7F59A; --accent-ink: #0B1413; --accent-soft: rgba(183, 245, 154, 0.08); --accent-line: rgba(183, 245, 154, 0.34);
+      --warn: #F0C772;
+      --danger: #FF9C8F; --danger-soft: rgba(255, 156, 143, 0.08); --danger-line: rgba(255, 156, 143, 0.36);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); min-height: 100dvh;
+      overflow-x: hidden; -webkit-font-smoothing: antialiased; }
+    .wrap { max-width: 460px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column;
+      padding: max(14px, env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom)); }
+    .hidden { display: none !important; }
+
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 22px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+    .brand svg { color: var(--accent); flex: none; }
+    .brand .dim { color: var(--text-3); font-weight: 500; }
+    .domain { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 10px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font: 12px/1.3 var(--mono); }
+    .domain svg { flex: none; color: var(--text-3); }
+    .domain span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.2; font-weight: 700; letter-spacing: -0.015em; }
+    .lead { margin: 0 0 18px; color: var(--text-2); font-size: 15px; }
+
+    .steps { list-style: none; margin: 0 0 16px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .steps li { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 10px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--border); }
+    .steps .num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;
+      font-weight: 700; color: var(--text-3); border: 1px solid var(--border-strong); }
+    .steps b { display: block; font-size: 13px; line-height: 1.25; font-weight: 600; color: var(--text-2); }
+    .steps small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.3; color: var(--text-3); }
+    .steps li.active { border-color: var(--accent-line); }
+    .steps li.active .num { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .steps li.active b { color: var(--text); }
+
+    .status { display: flex; align-items: center; gap: 9px; margin: 0 0 14px; font-size: 13.5px; color: var(--text-2); }
+    .status .ind { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--text-3); }
+    .status--ready .ind, .status--ok .ind { background: var(--accent); }
+    .status--warn .ind { background: var(--warn); }
+    .status--err .ind { background: var(--danger); }
+    .status--busy .ind { width: 14px; height: 14px; background: none; border: 2px solid var(--border-strong);
+      border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .status--busy .ind { animation: none; } }
+
+    .card { margin: 0 0 14px; padding: 4px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); }
+    .row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); }
+    .row:first-child { border-top: 0; }
+    .row span:first-child { flex: none; color: var(--text-3); font-size: 13.5px; }
+    .row span:last-child { min-width: 0; text-align: right; font: 13.5px/1.4 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+
+    .note { margin: 0 0 14px; padding: 14px 16px; border-radius: 14px; font-size: 14px; }
+    .note .note-title { font-weight: 650; font-size: 15px; margin-bottom: 4px; }
+    .note p { margin: 6px 0 0; }
+    .note-err { background: var(--danger-soft); border: 1px solid var(--danger-line); color: #FFD9D3; }
+    .note-err .note-title { color: var(--danger); }
+    .note-ok { background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--text); }
+    .note-ok .note-title { color: var(--accent); }
+
+    .spacer { flex: 1 1 auto; min-height: 8px; }
+    .cta { position: sticky; bottom: 0; padding-top: 10px; background: linear-gradient(to bottom, rgba(11, 20, 19, 0), var(--bg) 18px); }
+    .btn { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 54px; margin-top: 10px;
+      padding: 14px 16px; border-radius: 12px; border: 1px solid transparent; font: 650 16.5px/1.2 var(--sans);
+      text-align: center; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
+      transition: transform 0.08s ease, opacity 0.15s ease; }
+    .btn:active { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); }
+    .btn-secondary { background: var(--raised); color: var(--text); border-color: var(--border-strong); }
+    .btn svg { flex: none; }
+    .hint { margin: 10px 2px 0; color: var(--text-3); font-size: 13px; line-height: 1.45; text-align: center; }
+
+    .trust { display: flex; gap: 11px; align-items: flex-start; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border);
+      color: var(--text-2); font-size: 13px; line-height: 1.5; }
+    .trust svg { flex: none; margin-top: 1px; color: var(--accent); }
+    .trust p { margin: 0 0 4px; }
+    .trust .small { color: var(--text-3); font-size: 12px; }
+    .trust b { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <div class="brand">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="m18 5 2 2"/><path d="m15 8 2 2"/></svg>
+        <span>ElyTrenches <span class="dim">· Passkey</span></span>
+      </div>
+      <div class="domain" title="The site you are on">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span id="domain"></span>
+      </div>
+    </header>
+
+    <h1 id="title">Checking with Telegram…</h1>
+    <p class="lead" id="lead"></p>
+
+    <ol class="steps hidden" id="steps" aria-label="Steps"></ol>
+
+    <div class="status status--busy" id="statusPill" role="status" aria-live="polite"><span class="ind" aria-hidden="true"></span><span id="statusText">Checking with Telegram…</span></div>
+
+    <div id="details" class="card hidden"></div>
+
+    <div id="errorBox" class="note note-err hidden" role="alert"></div>
+    <div id="okBox" class="note note-ok hidden"></div>
+
+    <div class="spacer"></div>
+
+    <div class="cta">
+      <button id="goBtn" type="button" class="btn btn-primary hidden">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H5a2 2 0 0 0-2 2v2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M17 21h2a2 2 0 0 0 2-2v-2"/><path d="M9 9v1"/><path d="M15 9v1"/><path d="M12 9v4h-1"/><path d="M9.5 16a3.5 3.5 0 0 0 5 0"/></svg>
+        <span>Continue with Face ID</span>
+      </button>
+      <button id="closeBtn" type="button" class="btn btn-secondary hidden">Back to the chat</button>
+      <p class="hint hidden" id="goHint"></p>
+    </div>
+
+    <footer class="trust">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+      <div>
+        <p>Your passkey stays on your device. ElyTrenches never sees it and can never withdraw without it.</p>
+        <p class="small">The real page is always on <b>agent.elytrenches.xyz</b>. Not financial advice.</p>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const titleEl = $("title"), leadEl = $("lead"), stepsEl = $("steps"), statusPill = $("statusPill"), statusText = $("statusText");
+      const details = $("details"), errorBox = $("errorBox"), okBox = $("okBox"), goBtn = $("goBtn"), closeBtn = $("closeBtn"), goHint = $("goHint");
+      $("domain").textContent = location.host;
+
+      // Launch parameters Telegram puts in the fragment (https://core.telegram.org/bots/webapps#initializing-mini-apps).
+      const launch = new URLSearchParams(String(location.hash || "").replace(/^#/, ""));
+      const initData = launch.get("tgWebAppData") || "";
+      const tgVersion = launch.get("tgWebAppVersion") || "";
+      // The intent id grants nothing alone (the server also needs Telegram's signed initData of the same user).
+      const intent = new URLSearchParams(location.search).get("i") || "";
+
+      // ── Telegram bridge: the same calls telegram-web-app.js makes, without loading it ──
+      const inIframe = (() => { try { return window.parent != null && window.parent !== window; } catch { return true; } })();
+      function hasBridge() {
+        return !!(window.TelegramWebviewProxy && typeof window.TelegramWebviewProxy.postEvent === "function") ||
+          !!(window.external && "notify" in window.external) || inIframe;
+      }
+      function postEvent(eventType, eventData) {
+        eventData = eventData || "";
+        try {
+          if (window.TelegramWebviewProxy && typeof window.TelegramWebviewProxy.postEvent === "function") {
+            window.TelegramWebviewProxy.postEvent(eventType, JSON.stringify(eventData));
+            return true;
+          }
+          if (window.external && "notify" in window.external) {
+            window.external.notify(JSON.stringify({ eventType, eventData }));
+            return true;
+          }
+          if (inIframe) {
+            // Telegram Web only (the CSP lets only web.telegram.org frame this page); never "*".
+            window.parent.postMessage(JSON.stringify({ eventType, eventData }), "https://web.telegram.org");
+            return true;
+          }
+        } catch {}
+        return false;
+      }
+      function versionAtLeast(v) {
+        const a = String(tgVersion || "6.0").split("."), b = String(v).split(".");
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+          const x = parseInt(a[i] || "0", 10) || 0, y = parseInt(b[i] || "0", 10) || 0;
+          if (x !== y) return x > y;
+        }
+        return true;
+      }
+      const closeApp = () => postEvent("web_app_close");
+
+      postEvent("web_app_ready");
+      postEvent("web_app_expand");
+      if (versionAtLeast("6.1")) {
+        postEvent("web_app_set_header_color", { color: "#0B1413" });
+        postEvent("web_app_set_background_color", { color: "#0B1413" });
+      }
+
+      function setStatus(kind, text) {
+        statusPill.className = `status status--${kind}`;
+        statusText.textContent = text;
+      }
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+      }
+      function rows(pairs) {
+        const shown = pairs.filter(([, v]) => v != null && v !== "");
+        if (!shown.length) return;
+        details.innerHTML = shown.map(([k, v]) => `<div class="row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("");
+        details.classList.remove("hidden");
+      }
+      function setSteps(list) {
+        stepsEl.innerHTML = list.map(([b, small], i) => `<li class="${i === 0 ? "active" : ""}"><span class="num">${i + 1}</span><span><b>${esc(b)}</b><small>${esc(small)}</small></span></li>`).join("");
+        stepsEl.classList.remove("hidden");
+      }
+      function note(box, heading, text) {
+        box.innerHTML = `<div class="note-title">${esc(heading)}</div><p>${esc(text)}</p>`;
+        box.classList.remove("hidden");
+      }
+      function stop(title, status, heading, msg) {
+        titleEl.textContent = title;
+        leadEl.textContent = "";
+        setStatus("err", status);
+        note(errorBox, heading, msg);
+        goBtn.classList.add("hidden");
+        goHint.classList.add("hidden");
+        if (hasBridge()) closeBtn.classList.remove("hidden");
+      }
+      closeBtn.addEventListener("click", closeApp);
+
+      let passkeyUrl = "";
+      let opened = false;
+
+      function show(r) {
+        const p = r.purpose;
+        const d = r.display || {};
+        const dry = r.dryRun ? "[DRY-RUN] " : "";
+        const make = p === "setup" || p === "secure";
+        const back = make ? ["Tap Yes", "back in this chat"] : ["Done", "back in this chat"];
+        if (p === "setup") {
+          titleEl.textContent = "Create your secure wallet";
+          leadEl.textContent = `Your passkey (Face ID / fingerprint) becomes the only owner of wallet W${d.slot || 1}. Trading never asks for it; withdraw and export do.`;
+          rows([["Wallet", `W${d.slot || 1} (new)`]]);
+        } else if (p === "secure") {
+          titleEl.textContent = `Secure W${d.slot}`;
+          leadEl.textContent = "Your passkey becomes the only owner of this wallet: withdraw and export ask for it, trading never does.";
+          rows([["Wallet", `W${d.slot}`], ["Address", d.address]]);
+        } else if (p === "withdraw") {
+          titleEl.textContent = `${dry}Confirm withdrawal`;
+          leadEl.textContent = "Your passkey signs exactly this transfer. Check it again on the next page.";
+          rows([["Amount", d.amountHype ? `${d.amountHype} HYPE` : ""], ["To", d.to], ["Network fee (max)", d.maxNetworkFeeHype ? `${d.maxNetworkFeeHype} HYPE` : ""], ["From", d.address]]);
+        } else if (p === "limit") {
+          titleEl.textContent = `${dry}Confirm daily limit`;
+          leadEl.textContent = "Your passkey signs exactly this change on the trade contract. Check it again on the next page.";
+          rows([["New daily buy limit", d.limitHype ? `${d.limitHype} HYPE` : ""], ["Network fee (max)", d.maxNetworkFeeHype ? `${d.maxNetworkFeeHype} HYPE` : ""], ["Wallet", d.address]]);
+        } else if (p === "export") {
+          titleEl.textContent = `Export W${d.slot}`;
+          leadEl.textContent = "Your passkey approves the export. The recovery phrase is decrypted only on your phone. Keep your screen private.";
+          rows([["Wallet", `W${d.slot}`], ["Address", d.address]]);
+        } else {
+          stop("Unknown step", "Stopped", "Not done", "Close this and start again in the chat.");
+          return;
+        }
+        setSteps([["Continue", "here"], ["Face ID", "in your browser"], back]);
+        const ends = new Date(r.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setStatus("ready", `Ready · ends ${ends}`);
+        goHint.textContent = make
+          ? "Your phone's browser opens to make the passkey (Telegram can't make passkeys itself). Then it brings you back here."
+          : "Your phone's browser opens to use your passkey (Telegram can't use passkeys itself). Then it brings you back here.";
+        goBtn.classList.remove("hidden");
+        goHint.classList.remove("hidden");
+      }
+
+      // The tap: the browser opens the passkey page, then this Mini App closes (nothing stays open behind).
+      goBtn.addEventListener("click", () => {
+        if (!passkeyUrl || opened) return;
+        opened = true;
+        goBtn.disabled = true;
+        setStatus("busy", "Opening your browser…");
+        if (hasBridge() && versionAtLeast("6.1") && postEvent("web_app_open_link", { url: passkeyUrl })) {
+          setTimeout(closeApp, 500);
+          // If the app could not close (Telegram Web, old apps), say what happened and allow one more try.
+          setTimeout(() => {
+            setStatus("ok", "Opened in your browser");
+            note(okBox, "Continue in your browser", "Finish with Face ID / fingerprint there. It brings you back to this chat.");
+            opened = false;
+            goBtn.disabled = false;
+          }, 2500);
+        } else {
+          // No Telegram bridge: open the page here (it hands itself to Safari / Chrome if this browser can't do passkeys).
+          window.location.href = passkeyUrl;
+        }
+      });
+
+      async function init() {
+        if (!initData) {
+          stop("Open this in Telegram", "No Telegram sign-in", "Not done", "Open this from the button in the ElyTrenches bot chat in Telegram.");
+          return;
+        }
+        if (!/^[A-Za-z0-9_-]{22}$/.test(intent)) {
+          stop("Link not valid", "Stopped", "Not done", "Close this and tap the button in the chat again.");
+          return;
+        }
+        let r;
+        try {
+          const res = await fetch("/v1/passkey/app", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ intent, initData }),
+            credentials: "omit",
+            cache: "no-store",
+            referrerPolicy: "no-referrer",
+          });
+          r = await res.json();
+        } catch {
+          r = { ok: false, error: "network" };
+        }
+        if (!r || !r.ok) {
+          const e = r && r.error;
+          if (e === "awaiting_confirm") {
+            titleEl.textContent = "Passkey made";
+            leadEl.textContent = "";
+            setStatus("ok", "One step left");
+            note(okBox, "One tap left in the chat", 'Tap "Yes, that was me" on the bot\'s message.');
+            closeBtn.className = "btn btn-primary";
+            return;
+          }
+          if (e === "telegram_auth_failed") stop("Could not check it is you", "Stopped", "Not done", "Telegram could not confirm this is your account. Close this and tap the button in the chat again.");
+          else if (e === "intent_invalid_or_expired") stop("This step has ended", "Ended", "Not done", "It ended, was used or a newer one replaced it. Close this and start again in the chat.");
+          else stop("Something went wrong", "Stopped", "Not done", "Close this and try again in a moment.");
+          return;
+        }
+        if (typeof r.url !== "string" || !/^https?:\/\/[^/?#]+\/wallet\/passkey#t=[A-Za-z0-9_-]{16,64}$/.test(r.url) || new URL(r.url).origin !== location.origin) {
+          stop("Something went wrong", "Stopped", "Not done", "Close this and try again in a moment.");
+          return;
+        }
+        passkeyUrl = r.url;
+        show(r);
+      }
+      init();
+    })();
+  </script>
+</body>
+</html>

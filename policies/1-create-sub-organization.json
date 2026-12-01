@@ -1,0 +1,53 @@
+{
+  "type": "ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V8",
+  "timestampMs": "1796000000000",
+  "organizationId": "<ELYTRENCHES_PARENT_ORG_ID>",
+  "parameters": {
+    "subOrganizationName": "elytrenches-tg-123456789-main",
+    "rootUsers": [
+      {
+        "userName": "tg-123456789-w0-passkey",
+        "apiKeys": [],
+        "authenticators": [
+          {
+            "authenticatorName": "<PASSKEY_NAME>",
+            "challenge": "<WEBAUTHN_CHALLENGE>",
+            "attestation": {
+              "credentialId": "<CREDENTIAL_ID>",
+              "clientDataJson": "<CLIENT_DATA_JSON>",
+              "attestationObject": "<ATTESTATION_OBJECT>",
+              "transports": [
+                "AUTHENTICATOR_TRANSPORT_INTERNAL"
+              ]
+            }
+          }
+        ],
+        "oauthProviders": []
+      },
+      {
+        "userName": "tg-123456789-root-admin",
+        "apiKeys": [
+          {
+            "apiKeyName": "elytrenches-provisioner",
+            "publicKey": "<PROVISIONER_API_PUBLIC_KEY>",
+            "curveType": "API_KEY_CURVE_P256"
+          }
+        ],
+        "authenticators": [],
+        "oauthProviders": []
+      }
+    ],
+    "rootQuorumThreshold": 1,
+    "wallet": {
+      "walletName": "Elysium main",
+      "accounts": [
+        {
+          "curve": "CURVE_SECP256K1",
+          "pathFormat": "PATH_FORMAT_BIP32",
+          "path": "m/44'/60'/0'/0/0",
+          "addressFormat": "ADDRESS_FORMAT_ETHEREUM"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "type": "ACTIVITY_TYPE_CREATE_USERS_V4",
+  "timestampMs": "1796000000000",
+  "organizationId": "<SUB_ORG_ID>",
+  "parameters": {
+    "users": [
+      {
+        "userName": "tg-123456789-trade-signer",
+        "apiKeys": [
+          {
+            "apiKeyName": "elytrenches-nonroot-trade-signer",
+            "publicKey": "<TRADE_SIGNER_API_PUBLIC_KEY>",
+            "curveType": "API_KEY_CURVE_P256"
+          }
+        ],
+        "authenticators": [],
+        "oauthProviders": [],
+        "userTags": []
+      }
+    ]
+  }
+}
